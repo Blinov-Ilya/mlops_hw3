@@ -1,0 +1,86 @@
+name: mlops-hw3
+
+services:
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_LOG_RETENTION_HOURS: 6
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  airflow:
+    build: .
+    image: mlops-hw3:local
+    environment:
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/state/airflow.db
+      AIRFLOW__WEBSERVER__WORKERS: 2
+      AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: 15
+    command:
+      - bash
+      - -ec
+      - |
+        python init_data.py
+        airflow db migrate
+        if ! airflow users list | grep -qw admin; then
+          airflow users create -u admin -p admin -f Admin -l User -r Admin -e admin@example.com
+        fi
+        exec airflow standalone
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - type: bind
+        source: ${TRAIN_DATA_CSV:-./data/train.csv}
+        target: /data/train.csv
+        read_only: true
+        bind:
+          create_host_path: false
+      - state:/opt/airflow/state
+      - output:/opt/airflow/output
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 30s
+
+  producer:
+    image: mlops-hw3:local
+    pull_policy: never
+    entrypoint: ["python", "-u", "producer.py"]
+    volumes:
+      - output:/opt/airflow/output:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+      airflow:
+        condition: service_healthy
+
+  scorer:
+    image: mlops-hw3:local
+    pull_policy: never
+    entrypoint: ["python", "-u", "scorer.py"]
+    volumes:
+      - output:/opt/airflow/output:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+      airflow:
+        condition: service_healthy
+
+volumes:
+  state:
+  output:

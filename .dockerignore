@@ -1,0 +1,6 @@
+data/
+.env
+quality.html
+.git/
+__pycache__/
+**/__pycache__/
